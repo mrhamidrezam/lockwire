@@ -1,0 +1,38 @@
+{
+    "name": "mrhamidrezam/lockwire",
+    "description": "Zero-dependency SemVer 2.0.0 engine, exact constraint interval algebra, backtracking SAT dependency solver, conflict explainer, and lockfile diff auditor for PHP 8.4+",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "semver",
+        "dependency-resolver",
+        "sat-solver",
+        "version-constraints",
+        "interval-algebra",
+        "lockfile-diff",
+        "zero-dependency",
+        "php84"
+    ],
+    "homepage": "https://github.com/mrhamidrezam/lockwire",
+    "authors": [
+        {
+            "name": "Hamidreza Moghaddam Kohi",
+            "email": "h4midrezam@gmail.com",
+            "homepage": "https://hamidrezamoghaddam.ir"
+        }
+    ],
+    "require": {
+        "php": "^8.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "LockWire\\": "src/"
+        }
+    },
+    "bin": [
+        "bin/lockwire"
+    ],
+    "scripts": {
+        "test": "php tests/run.php"
+    }
+}

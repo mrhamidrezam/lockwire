@@ -1,0 +1,72 @@
+{
+    "name": "acme/payment-gateway",
+    "require": {
+        "acme/http-client": "^2.0",
+        "acme/telemetry": "^1.2",
+        "acme/crypto": "^3.0"
+    },
+    "packages": {
+        "acme/http-client": {
+            "2.4.0": {
+                "require": {
+                    "acme/stream": "^2.0",
+                    "acme/logger": "^2.0"
+                }
+            },
+            "2.3.1": {
+                "require": {
+                    "acme/stream": "^1.5 || ^2.0",
+                    "acme/logger": "^1.8 || ^2.0"
+                }
+            },
+            "2.2.0": {
+                "require": {
+                    "acme/stream": "^1.4",
+                    "acme/logger": "^1.5"
+                }
+            }
+        },
+        "acme/telemetry": {
+            "1.4.0": {
+                "require": {
+                    "acme/logger": "^1.8",
+                    "acme/clock": "^1.0"
+                }
+            },
+            "1.2.0": {
+                "require": {
+                    "acme/logger": "^1.5",
+                    "acme/clock": "^1.0"
+                }
+            }
+        },
+        "acme/crypto": {
+            "3.2.0": {
+                "require": {
+                    "acme/stream": "^1.5 || ^2.0"
+                }
+            },
+            "3.0.0": {
+                "require": {
+                    "acme/stream": "^1.4"
+                }
+            }
+        },
+        "acme/stream": {
+            "2.1.0": {},
+            "1.6.2": {},
+            "1.5.0": {},
+            "1.4.0": {}
+        },
+        "acme/logger": {
+            "2.0.0": {},
+            "1.9.4": {},
+            "1.8.0": {},
+            "1.5.2": {}
+        },
+        "acme/clock": {
+            "1.1.0": {},
+            "1.0.0": {}
+        }
+    }
+}

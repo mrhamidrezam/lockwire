@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  tests:
+    name: PHP ${{ matrix.php }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        php: [ '8.4', '8.5' ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Run unit test suite
+        run: php tests/run.php
+
+      - name: Run example scripts
+        run: |
+          php examples/01_semver_and_constraints.php
+          php examples/02_interval_algebra.php
+          php examples/03_dependency_solver.php
+          php examples/04_conflict_explanation_and_diff.php
+
+      - name: Smoke test CLI commands
+        run: |
+          php bin/lockwire --version
+          php bin/lockwire parse 2.4.0-rc.1+sha.9f8a1b
+          php bin/lockwire check 1.8.2 "^1.2"
+          php bin/lockwire algebra intersect "^1.2" ">=1.5.0 <3.0.0"
+          php bin/lockwire solve examples/manifest.json
+          php bin/lockwire solve examples/manifest.json --lowest
+          php bin/lockwire diff examples/lock_before.json examples/lock_after.json
+          php bin/lockwire mermaid examples/manifest.json

@@ -1,0 +1,394 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use LockWire\Constraint\ConstraintParser;
+use LockWire\Diff\LockDiff;
+use LockWire\Exceptions\LockWireException;
+use LockWire\Exporters\MermaidExporter;
+use LockWire\Exporters\TreeExporter;
+use LockWire\LockWire;
+use LockWire\SemVer\Stability;
+use LockWire\SemVer\Version;
+use LockWire\Solver\DependencySolver;
+use LockWire\Solver\PackageRegistry;
+use LockWire\Solver\ResolutionStrategy;
+use LockWire\Solver\SolverOptions;
+
+$autoloadCandidates = [
+    __DIR__ . '/../vendor/autoload.php',
+    __DIR__ . '/../src/autoload.php',
+    __DIR__ . '/../../../autoload.php',
+];
+
+$loaded = false;
+foreach ($autoloadCandidates as $file) {
+    if (is_file($file)) {
+        require_once $file;
+        $loaded = true;
+        break;
+    }
+}
+
+if (!$loaded) {
+    fwrite(STDERR, "LockWire autoloader not found.\n");
+    exit(1);
+}
+
+$args = array_slice($argv, 1);
+
+if ($args === [] || in_array($args[0], ['-h', '--help', 'help'], true)) {
+    printHelp();
+    exit(0);
+}
+
+if (in_array($args[0], ['-V', '--version', 'version'], true)) {
+    echo 'lockwire ' . LockWire::VERSION . ' (PHP ' . PHP_VERSION . ")\n";
+    exit(0);
+}
+
+$command = array_shift($args);
+[$positional, $flags] = parseArgs($args);
+$asJson = isset($flags['json']);
+
+try {
+    match ($command) {
+        'parse' => cmdParse($positional, $asJson),
+        'check' => cmdCheck($positional, $flags, $asJson),
+        'algebra' => cmdAlgebra($positional, $asJson),
+        'solve' => cmdSolve($positional, $flags, $asJson),
+        'diff' => cmdDiff($positional, $flags, $asJson),
+        'mermaid' => cmdMermaid($positional, $flags),
+        default => throw new LockWireException("Unknown command '{$command}'. Run 'lockwire --help' for usage."),
+    };
+} catch (LockWireException $e) {
+    if ($asJson) {
+        echo json_encode(['error' => $e->getMessage()], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+    } else {
+        fwrite(STDERR, "Error: {$e->getMessage()}\n");
+    }
+    exit(1);
+}
+
+/**
+ * @param list<string> $args
+ * @return array{0: list<string>, 1: array<string, string|true>}
+ */
+function parseArgs(array $args): array
+{
+    $positional = [];
+    $flags = [];
+
+    foreach ($args as $arg) {
+        if (str_starts_with($arg, '--')) {
+            $body = substr($arg, 2);
+            if (str_contains($body, '=')) {
+                [$k, $v] = explode('=', $body, 2);
+                $flags[$k] = $v;
+            } else {
+                $flags[$body] = true;
+            }
+        } else {
+            $positional[] = $arg;
+        }
+    }
+
+    return [$positional, $flags];
+}
+
+/** @param list<string> $pos */
+function cmdParse(array $pos, bool $asJson): void
+{
+    if (!isset($pos[0])) {
+        throw new LockWireException('Usage: lockwire parse <version> [--json]');
+    }
+
+    $v = Version::parse($pos[0]);
+    if ($asJson) {
+        echo json_encode($v->toArray(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        return;
+    }
+
+    echo "Version:    {$v->normalized}\n";
+    echo "Core:       {$v->major}.{$v->minor}.{$v->patch}\n";
+    echo "PreRelease: " . ($v->isPreRelease ? $v->preReleaseString : '(none)') . "\n";
+    echo "Build:      " . ($v->build !== [] ? $v->buildString : '(none)') . "\n";
+    echo "Stability:  {$v->stability->value}\n";
+    echo "Next Bump:  patch={$v->nextPatch()} | minor={$v->nextMinor()} | major={$v->nextMajor()}\n";
+}
+
+/**
+ * @param list<string> $pos
+ * @param array<string, string|true> $flags
+ */
+function cmdCheck(array $pos, array $flags, bool $asJson): void
+{
+    if (count($pos) < 2) {
+        throw new LockWireException('Usage: lockwire check <version> <constraint> [--pre] [--json]');
+    }
+
+    $v = Version::parse($pos[0]);
+    $set = ConstraintParser::parse($pos[1]);
+    $allowPre = isset($flags['pre']);
+    $matched = $set->matches($v, $allowPre);
+
+    if ($asJson) {
+        echo json_encode([
+            'version' => $v->normalized,
+            'constraint' => $pos[1],
+            'canonical' => $set->canonical,
+            'notation' => $set->notation,
+            'allowPreRelease' => $allowPre,
+            'satisfied' => $matched,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+    } else {
+        $status = $matched ? 'MATCH' : 'NO MATCH';
+        echo "[{$status}] {$v->normalized} against '{$pos[1]}'\n";
+        echo "Canonical: {$set->canonical}\n";
+        echo "Intervals: {$set->notation}\n";
+    }
+
+    exit($matched ? 0 : 2);
+}
+
+/** @param list<string> $pos */
+function cmdAlgebra(array $pos, bool $asJson): void
+{
+    if (count($pos) < 2) {
+        throw new LockWireException(
+            'Usage: lockwire algebra <intersect|union|diff|complement|simplify|subset|disjoint|equiv> <c1> [c2] [--json]'
+        );
+    }
+
+    $op = strtolower($pos[0]);
+    $c1 = ConstraintParser::parse($pos[1]);
+
+    if (in_array($op, ['complement', 'simplify'], true)) {
+        $res = $op === 'complement' ? $c1->complement() : $c1;
+        if ($asJson) {
+            echo json_encode([
+                'operation' => $op,
+                'input' => $pos[1],
+                'canonical' => $res->canonical,
+                'notation' => $res->notation,
+                'isEmpty' => $res->isEmpty,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+        } else {
+            echo "Operation: {$op}\n";
+            echo "Canonical: {$res->canonical}\n";
+            echo "Intervals: {$res->notation}\n";
+        }
+        return;
+    }
+
+    if (!isset($pos[2])) {
+        throw new LockWireException("Operation '{$op}' requires two constraints: <c1> <c2>.");
+    }
+
+    $c2 = ConstraintParser::parse($pos[2]);
+
+    if (in_array($op, ['subset', 'disjoint', 'equiv'], true)) {
+        $bool = match ($op) {
+            'subset' => $c1->isSubsetOf($c2),
+            'disjoint' => $c1->isDisjointWith($c2),
+            'equiv' => $c1->equals($c2),
+        };
+
+        if ($asJson) {
+            echo json_encode([
+                'operation' => $op,
+                'left' => $c1->canonical,
+                'right' => $c2->canonical,
+                'result' => $bool,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        } else {
+            echo strtoupper($op) . ': ' . ($bool ? 'TRUE' : 'FALSE') . "\n";
+            echo "Left:  {$c1->canonical}\n";
+            echo "Right: {$c2->canonical}\n";
+        }
+        exit($bool ? 0 : 2);
+    }
+
+    $res = match ($op) {
+        'intersect' => $c1->intersect($c2),
+        'union' => $c1->union($c2),
+        'diff' => $c1->difference($c2),
+        default => throw new LockWireException("Unknown algebra operation '{$op}'."),
+    };
+
+    if ($asJson) {
+        echo json_encode([
+            'operation' => $op,
+            'left' => $c1->canonical,
+            'right' => $c2->canonical,
+            'canonical' => $res->canonical,
+            'notation' => $res->notation,
+            'isEmpty' => $res->isEmpty,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+    } else {
+        echo "Operation: {$op}\n";
+        echo "Canonical: {$res->canonical}\n";
+        echo "Intervals: {$res->notation}\n";
+        echo 'Empty:     ' . ($res->isEmpty ? 'yes' : 'no') . "\n";
+    }
+}
+
+/**
+ * @param list<string> $pos
+ * @param array<string, string|true> $flags
+ */
+function cmdSolve(array $pos, array $flags, bool $asJson): void
+{
+    if (!isset($pos[0])) {
+        throw new LockWireException('Usage: lockwire solve <manifest.json> [--lowest] [--no-deprecated] [--stability=stable] [--json]');
+    }
+
+    $data = readJsonFile($pos[0]);
+    $registry = PackageRegistry::fromArray($data);
+    $require = $data['require'] ?? [];
+    if (!is_array($require)) {
+        throw new LockWireException("Manifest '{$pos[0]}' must contain a 'require' object.");
+    }
+
+    $options = buildSolverOptions($flags);
+    $solver = new DependencySolver($registry, $options);
+    $result = $solver->resolve($require);
+
+    if ($asJson) {
+        echo json_encode($result->toArray(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        exit($result->isSuccess ? 0 : 2);
+    }
+
+    if ($result->isSuccess) {
+        $rootName = isset($data['name']) && is_string($data['name']) ? $data['name'] : 'root';
+        echo TreeExporter::export($result, $rootName) . "\n\n";
+        echo sprintf(
+            "Resolved %d package(s) in %.3f ms (states=%d, backtracks=%d, strategy=%s)\n",
+            $result->packageCount,
+            $result->metrics->elapsedMs,
+            $result->metrics->statesVisited,
+            $result->metrics->backtracks,
+            $options->strategy->value,
+        );
+        return;
+    }
+
+    echo "Resolution FAILED ({$result->metrics->backtracks} backtracks, {$result->metrics->elapsedMs} ms):\n\n";
+    echo $result->formatConflicts() . "\n";
+    exit(2);
+}
+
+/**
+ * @param list<string> $pos
+ * @param array<string, string|true> $flags
+ */
+function cmdDiff(array $pos, array $flags, bool $asJson): void
+{
+    if (count($pos) < 2) {
+        throw new LockWireException('Usage: lockwire diff <before-lock.json> <after-lock.json> [--all] [--json]');
+    }
+
+    $beforeData = readJsonFile($pos[0]);
+    $afterData = readJsonFile($pos[1]);
+
+    $before = is_array($beforeData['packages'] ?? null) ? $beforeData['packages'] : $beforeData;
+    $after = is_array($afterData['packages'] ?? null) ? $afterData['packages'] : $afterData;
+
+    $diff = LockDiff::compare($before, $after);
+
+    if ($asJson) {
+        echo json_encode($diff->toArray(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        return;
+    }
+
+    echo $diff->format(isset($flags['all'])) . "\n\n";
+    $risk = $diff->hasBreakingChanges ? 'YES (breaking changes detected)' : 'NO';
+    echo "Changes: {$diff->totalChanges} | Breaking Risk: {$risk}\n";
+}
+
+/**
+ * @param list<string> $pos
+ * @param array<string, string|true> $flags
+ */
+function cmdMermaid(array $pos, array $flags): void
+{
+    if (!isset($pos[0])) {
+        throw new LockWireException('Usage: lockwire mermaid <manifest.json> [--lowest] [--direction=TD|LR]');
+    }
+
+    $data = readJsonFile($pos[0]);
+    $registry = PackageRegistry::fromArray($data);
+    $require = $data['require'] ?? [];
+    if (!is_array($require)) {
+        throw new LockWireException("Manifest '{$pos[0]}' must contain a 'require' object.");
+    }
+
+    $options = buildSolverOptions($flags);
+    $direction = is_string($flags['direction'] ?? null) ? strtoupper($flags['direction']) : 'TD';
+    $result = (new DependencySolver($registry, $options))->resolve($require);
+
+    echo MermaidExporter::exportResolution($result, $direction) . "\n";
+}
+
+/**
+ * @param array<string, string|true> $flags
+ */
+function buildSolverOptions(array $flags): SolverOptions
+{
+    $strategy = isset($flags['lowest']) ? ResolutionStrategy::Lowest : ResolutionStrategy::Highest;
+    $allowDeprecated = !isset($flags['no-deprecated']);
+    $stability = Stability::Stable;
+
+    if (is_string($flags['stability'] ?? null)) {
+        $parsed = Stability::tryFrom(strtolower($flags['stability']));
+        if ($parsed === null) {
+            throw new LockWireException("Invalid stability '{$flags['stability']}'. Expected: stable, rc, beta, alpha, dev.");
+        }
+        $stability = $parsed;
+    }
+
+    return new SolverOptions(
+        strategy: $strategy,
+        minimumStability: $stability,
+        allowDeprecated: $allowDeprecated,
+    );
+}
+
+/** @return array<string, mixed> */
+function readJsonFile(string $path): array
+{
+    if (!is_file($path)) {
+        throw new LockWireException("File not found: '{$path}'.");
+    }
+
+    $raw = file_get_contents($path);
+    if ($raw === false) {
+        throw new LockWireException("Unable to read file: '{$path}'.");
+    }
+
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        throw new LockWireException("Invalid JSON object in '{$path}': " . json_last_error_msg());
+    }
+
+    return $decoded;
+}
+
+function printHelp(): void
+{
+    echo <<<'TXT'
+LockWire — SemVer 2.0.0, Constraint Interval Algebra & Backtracking Dependency Solver (PHP 8.4+)
+
+Usage:
+  lockwire parse <version> [--json]
+  lockwire check <version> <constraint> [--pre] [--json]
+  lockwire algebra <op> <c1> [c2] [--json]
+      ops: intersect, union, diff, complement, simplify, subset, disjoint, equiv
+  lockwire solve <manifest.json> [--lowest] [--no-deprecated] [--stability=stable] [--json]
+  lockwire diff <before-lock.json> <after-lock.json> [--all] [--json]
+  lockwire mermaid <manifest.json> [--lowest] [--direction=TD|LR]
+  lockwire --version | --help
+
+TXT;
+}

@@ -1,0 +1,10 @@
+{
+    "packages": {
+        "acme/clock": "1.0.0",
+        "acme/crypto": "3.0.0",
+        "acme/http-client": "2.2.0",
+        "acme/legacy-util": "1.4.2",
+        "acme/logger": "1.8.0",
+        "acme/stream": "1.5.0"
+    }
+}
